@@ -1197,6 +1197,11 @@
     cursor:pointer;
   }
 
+  .cover-add{ display:block; margin:0 0 18px; }
+  .f-paste summary{ cursor:pointer; font-family:var(--font-display); font-weight:700; color:var(--accent-deep); }
+  .f-paste-body{ display:flex; flex-direction:column; gap:10px; margin-top:12px; }
+  .f-paste .f-add{ align-self:flex-start; }
+
   .custom-actions{
     display:flex;
     gap:10px;
@@ -1223,7 +1228,7 @@
   }
 
   @media print{
-    #editHost, .custom-actions, .empty-book{ display:none !important; }
+    #editHost, .custom-actions, .empty-book, .cover-add{ display:none !important; }
   }
 
   /* ---------- Family: onboarding, settings ---------- */
@@ -3771,7 +3776,9 @@
         <div class="empty-book">
           <p>הספר שלך עוד ריק.</p>
           <button type="button" class="f-save" onclick="showEditForm(null)">+ הוספת המתכון הראשון</button>
-        </div>` : filterBarHtml()}
+        </div>` : `
+        <button type="button" class="f-save cover-add" onclick="showEditForm(null)">+ הוספת מתכון</button>
+        ${filterBarHtml()}`}
         ${selectMode ? '<p class="cover-hint">סמנו וי ליד מתכונים שמכינים כדי להוסיף אותם לרשימת הקניות</p>' : ''}
         <div id="coverList">${renderCoverList()}</div>
         ${selectMode ? '<button class="finish-select-btn" onclick="finishSelecting()">✓ סיימתי</button>' : ''}
@@ -4498,6 +4505,18 @@
     renderPage();
     renderPageNav();
     updateShoppingCount();
+    if(takeAddParam()) showEditForm(null, true);
+  }
+
+  // A link that ends with ?add=1 opens the "new recipe" form right after sign-in (handy for an AI assistant)
+  function takeAddParam(){
+    try{
+      const u = new URL(window.location.href);
+      if(!u.searchParams.has('add')) return false;
+      u.searchParams.delete('add');
+      window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+      return true;
+    }catch(e){ return false; }
   }
 
   // Rebuild the book after recipes were added/changed/removed, keeping selection and position.
@@ -4955,7 +4974,90 @@
     amts[amts.length - 1].focus();
   }
 
-  function renderEditForm(rec){
+  /* ----- paste a whole recipe as text, and the form fills itself ----- */
+  const PASTE_EXAMPLE = [
+    'שם: עוגת גבינה', 'קטגוריה: קינוחים', 'זמן: 60', 'רמה: קל', 'כמות: 8 מנות', '',
+    'מצרכים:', '500 גרם | גבינה לבנה', '3 | ביצים', '',
+    'הכנה:', 'מחממים תנור ל-170 מעלות.', 'מערבבים הכול ואופים 45 דקות.', '',
+    'הערות:', 'מצננים לפני ההגשה.', '',
+    'קלוריות: 1800', 'חלבון: 90', 'שומן: 80', 'פחמימות: 170'
+  ].join('\n');
+  const PASTE_FIELDS = {
+    'שם': 'title', 'שם המתכון': 'title', 'קטגוריה': 'category', 'זמן': 'timeMin', 'זמן הכנה': 'timeMin',
+    'רמה': 'level', 'רמת קושי': 'level', 'כמות': 'yield', 'מנות': 'yield',
+    'קלוריות': 'kcal', 'חלבון': 'protein', 'שומן': 'fat', 'פחמימות': 'carbs'
+  };
+  const PASTE_SECTIONS = {
+    'מצרכים': 'ingredients', 'מרכיבים': 'ingredients',
+    'הכנה': 'steps', 'אופן ההכנה': 'steps', 'אופן הכנה': 'steps', 'הוראות הכנה': 'steps', 'הערות': 'notes'
+  };
+  const PASTE_NUTRITION = ['kcal', 'protein', 'fat', 'carbs'];
+
+  function parseRecipeText(text){
+    const out = { ingredients: [], steps: [], notes: [] };
+    let section = '';
+    text.split('\n').forEach(raw => {
+      const line = raw.replace(/\*\*/g, '').replace(/^\s*#+\s*/, '').trim();
+      if(!line) return;
+      const m = line.match(/^([^:]{2,14}?)\s*:\s*(.*)$/);
+      const head = m ? m[1] : line;
+      if((!m || !m[2]) && Object.hasOwn(PASTE_SECTIONS, head)){ section = PASTE_SECTIONS[head]; return; }
+      const field = m && Object.hasOwn(PASTE_FIELDS, head) ? PASTE_FIELDS[head] : '';
+      // inside the sections only the nutrition lines count as fields, so a step may say "זמן: ..."
+      if(field && (!section || PASTE_NUTRITION.includes(field))){ out[field] = m[2]; return; }
+      if(!section){ if(!out.title) out.title = line; return; }
+      if(section === 'ingredients'){
+        const item = line.replace(/^[-*•]\s+/, '');
+        const cut = item.indexOf('|');
+        out.ingredients.push(cut < 0 ? { amt: '', name: item }
+          : { amt: item.slice(0, cut).trim(), name: item.slice(cut + 1).trim() });
+      } else {
+        out[section].push(line.replace(/^([-*•]|\d+[.)])\s+/, ''));
+      }
+    });
+    return out;
+  }
+
+  function fillFromPaste(){
+    const msg = document.getElementById('fPasteMsg');
+    const r = parseRecipeText(document.getElementById('fPaste').value);
+    const missing = [];
+    const set = (id, v) => { if(v) document.getElementById(id).value = v; };
+    set('fTitle', r.title);
+    set('fCategory', r.category);
+    set('fYield', r.yield);
+    const mins = (r.timeMin || '').match(/^(\d+)\s*(דקות|דק['׳]?)?$/);
+    if(mins) set('fTimeMin', mins[1]); else if(r.timeMin) missing.push('זמן (צריך מספר דקות)');
+    if(LEVELS.includes(r.level)) set('fLevel', r.level); else if(r.level) missing.push('רמה (' + LEVELS.join(' / ') + ')');
+    [['fKcal', 'kcal', 'קלוריות'], ['fProtein', 'protein', 'חלבון'], ['fFat', 'fat', 'שומן'], ['fCarbs', 'carbs', 'פחמימות']].forEach(([id, k, label]) => {
+      const n = (r[k] || '').match(/^\d+(\.\d+)?(?![\d,.\-–])/);
+      if(n) set(id, n[0]); else if(r[k]) missing.push(label);
+    });
+    if(r.ingredients.length) document.getElementById('fIngredients').innerHTML = r.ingredients.map(ingredientRowHtml).join('');
+    set('fSteps', r.steps.join('\n'));
+    set('fNotes', r.notes.join('\n'));
+    if(!r.title) missing.push('שם');
+    if(!r.ingredients.length) missing.push('מצרכים');
+    if(!r.steps.length) missing.push('הכנה');
+    msg.textContent = missing.length
+      ? 'הטופס מולא חלקית. לא זוהו: ' + missing.join(', ') + '. השלימו ידנית ולחצו על שמירה.'
+      : 'הטופס מולא ✓ בדקו אותו ולחצו על שמירה בתחתית הטופס.';
+  }
+
+  function pasteBoxHtml(open){
+    return `
+          <details class="f-set f-paste"${open ? ' open' : ''}>
+            <summary>הדבקת מתכון שלם כטקסט</summary>
+            <div class="f-paste-body">
+              <p class="gate-note">כתבו לפי הדוגמה: כל מצרך ושלב בשורה נפרדת, וקו | בין הכמות למצרך. אחר כך לחצו על "מילוי הטופס".</p>
+              <textarea id="fPaste" rows="10" aria-label="מתכון שלם כטקסט" placeholder="${attr(PASTE_EXAMPLE)}"></textarea>
+              <button type="button" class="f-add" onclick="fillFromPaste()">מילוי הטופס</button>
+              <p class="gate-note" id="fPasteMsg" role="status"></p>
+            </div>
+          </details>`;
+  }
+
+  function renderEditForm(rec, pasteOpen){
     const r = rec || {};
     const ings = (r.ingredients && r.ingredients.length) ? r.ingredients : [{}, {}, {}];
     const n = r.nutrition || {};
@@ -4964,7 +5066,7 @@
       <section class="edit-page">
         <button class="back-to-list" onclick="cancelEdit()">→ חזרה לרשימת המתכונים</button>
         <h2 class="edit-title">${rec ? 'עריכת מתכון' : 'מתכון חדש'}</h2>
-        <form class="recipe-form" id="recipeForm" onsubmit="return submitRecipeForm(event)" novalidate>
+        <form class="recipe-form" id="recipeForm" onsubmit="return submitRecipeForm(event)" novalidate>${rec ? '' : pasteBoxHtml(pasteOpen)}
           <label class="f-label">שם המתכון
             <input type="text" id="fTitle" value="${attr(r.title || '')}" maxlength="120">
           </label>
@@ -5018,12 +5120,12 @@
     `;
   }
 
-  function showEditForm(id){
+  function showEditForm(id, pasteOpen){
     const rec = id ? customRecipes.find(r => r.id === id) : null;
     if(id && !rec) return;
     editingId = id || null;
     current = 'edit';
-    document.getElementById('editHost').innerHTML = renderEditForm(rec);
+    document.getElementById('editHost').innerHTML = renderEditForm(rec, pasteOpen);
     renderToc();
     renderPage();
     renderPageNav();
