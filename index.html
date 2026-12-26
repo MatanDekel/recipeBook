@@ -211,6 +211,8 @@
 
   .recipe{ display:none; animation: pageIn 0.35s ease; }
   .recipe.active{ display:block; }
+  /* long links must wrap, otherwise they stretch the page sideways on phones */
+  .recipe h2, .recipe .steps li, .recipe .notes li{ overflow-wrap:anywhere; }
 
   @keyframes pageIn{
     from{ opacity:0; transform:translateY(6px); }
