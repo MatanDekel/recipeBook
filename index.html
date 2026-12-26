@@ -1199,6 +1199,7 @@
     cursor:pointer;
   }
 
+  .load-problem{ background:var(--paper-deep); border-inline-start:3px solid var(--accent); border-radius:8px; padding:12px 16px; margin:0 0 18px; }
   .cover-add{ display:block; margin:0 0 18px; }
   .f-paste summary{ cursor:pointer; font-family:var(--font-display); font-weight:700; color:var(--accent-deep); }
   .f-paste-body{ display:flex; flex-direction:column; gap:10px; margin-top:12px; }
@@ -1230,7 +1231,7 @@
   }
 
   @media print{
-    #editHost, .custom-actions, .empty-book, .cover-add{ display:none !important; }
+    #editHost, .custom-actions, .empty-book, .cover-add, .load-problem{ display:none !important; }
   }
 
   /* ---------- Family: onboarding, settings ---------- */
@@ -3352,10 +3353,9 @@
   let promoted = new Set();
   // "Didn't work out" marks - try-recipes removed from the try list (shared by the family)
   let dropped = new Set();
-  function savePromoted(){
-    if(!fbDb || !familyId) return;
-    stateRef().set({ promoted: [...promoted] }, { merge: true })
-      .catch(e => console.error('Could not save the marks', e));
+  // Adds one title to a list in the shared state, without touching marks made on other phones.
+  function addMark(field, title){
+    return withTimeout(stateRef().set({ [field]: firebase.firestore.FieldValue.arrayUnion(title) }, { merge: true }), NET_TIMEOUT_MS);
   }
 
   // The book = base recipes + try-recipes that were marked "liked", grouped by category.
@@ -3402,6 +3402,46 @@
   let current = 'toc';
   let currentTry = null;
 
+  /* ---------- The phone's Back button ---------- */
+  // The recipe list is the bottom of the browser history and every deeper screen adds one step,
+  // so Back goes up one screen and leaves the site only from the list.
+  let histDepth = (window.history.state && window.history.state.depth) || 0;
+  let histMoving = false;   // our own history.go() is still on its way
+  try{ window.history.scrollRestoration = 'manual'; }catch(e){}
+
+  function viewDepth(){
+    if(current === 'toc') return 0;
+    if(current === 'tryRecipe') return 2;
+    if(current === 'edit' && editingId){
+      const rec = customRecipes.find(r => r.id === editingId);
+      return rec && rec.toTry ? 3 : 2;
+    }
+    return 1;
+  }
+  function syncHistory(){
+    if(histMoving || !appReady) return;
+    const want = viewDepth();
+    while(histDepth < want) window.history.pushState({ depth: ++histDepth }, '');
+    if(histDepth > want){
+      histMoving = true;
+      window.history.go(want - histDepth);
+      histDepth = want;
+    }
+  }
+  window.addEventListener('popstate', e => {
+    const depth = (e.state && e.state.depth) || 0;
+    if(histMoving){ histMoving = false; histDepth = depth; syncHistory(); return; }
+    const back = depth < histDepth;
+    histDepth = depth;
+    if(!appReady) return;
+    if(!back){ syncHistory(); return; }   // Forward: stay on the current screen
+    if(!document.getElementById('metaDialog').hidden) closeMetaDialog();
+    else if(current === 'edit') cancelEdit();
+    else if(current === 'tryRecipe') showTryList();
+    else showToc();
+    syncHistory();
+  });
+
   const SELECTED_KEY = 'recipebook_selected';
   // The selection is saved by recipe title (not by position), so it stays correct
   // when recipes are added or the order of the book changes.
@@ -3427,6 +3467,7 @@
   function toggleSelect(i, checked){
     if(checked) selected.add(i); else selected.delete(i);
     saveSelected();
+    if(!checked){ pruneOwned(); saveOwned(); }
     updateShoppingCount();
   }
 
@@ -3654,7 +3695,10 @@
     const m = builtMeta[r.title];
     if(!m) return r;
     const o = Object.assign({}, r);
-    if(m.timeMin) o.timeMin = Number(m.timeMin);
+    if(m.timeMin && Number(m.timeMin) !== Number(r.timeMin)){
+      o.timeMin = Number(m.timeMin);
+      delete o.time;   // the original wording describes the old time
+    }
     if(m.difficulty && LEVELS.includes(m.difficulty)) o.difficulty = m.difficulty;
     if(m.yield) o.yield = m.yield;
     return o;
@@ -3705,6 +3749,7 @@
       if(!rec){ fail(new Error('missing')); return; }
       const data = Object.assign({}, rec);
       delete data.id; delete data.custom;
+      if(mins && mins !== Number(rec.timeMin)) delete data.time;   // the old wording describes the old time
       if(mins) data.timeMin = Math.round(mins); else delete data.timeMin;
       data.yield = yieldRaw;
       if(level) data.difficulty = level; else delete data.difficulty;
@@ -3778,11 +3823,19 @@
         `).join('');
   }
 
+  let loadProblem = false;   // some of the family's data could not be loaded
+  function loadProblemHtml(){
+    return loadProblem ? `
+        <p class="load-problem" role="alert">חלק מהמתכונים או הסימונים לא נטענו.
+          <button type="button" class="f-add" onclick="window.location.reload()">ניסיון נוסף</button></p>` : '';
+  }
+
   function renderCover(){
     const empty = recipes.length === 0;
     return `
       <section class="cover ${current==='toc'?'active':''}">
         <h2 class="cover-title print-only">${escapeHtml(bookLabel)}</h2>
+        ${loadProblemHtml()}
         ${empty ? `
         <div class="empty-book">
           <p>הספר שלך עוד ריק.</p>
@@ -3826,6 +3879,11 @@
     try{ localStorage.setItem(lsKey(OWNED_KEY), JSON.stringify([...ownedItems])); }catch(e){}
   }
   let ownedItems = new Set();
+  // "Already at home" marks belong to the current list only: forget items that are no longer on it.
+  function pruneOwned(){
+    const keys = new Set(buildByRecipeGroups([...selected]).flatMap(g => g.items.map(it => it.key)));
+    ownedItems = new Set([...ownedItems].filter(k => keys.has(k)));
+  }
 
   function toggleOwned(key, checked, checkboxEl){
     if(checked) ownedItems.add(key); else ownedItems.delete(key);
@@ -3872,7 +3930,8 @@
     });
     const lines = [];
     merged.forEach((amts, key) => {
-      lines.push({ key, label: `${key}: ${amts.join(' + ')}` });
+      const amt = amts.filter(Boolean).join(' + ');
+      lines.push({ key, label: amt ? `${key}: ${amt}` : key });
     });
     return lines;
   }
@@ -3885,7 +3944,7 @@
         .filter(ing => !isPantrySkip(ing.name))
         .map(ing => {
           const key = normalizeIngredientName(ing.name) || ing.amt;
-          const label = ing.name ? `${ing.amt} ${ing.name}` : ing.amt;
+          const label = [ing.amt, ing.name].filter(Boolean).join(' ');
           return { key, label };
         });
       return { title: r.title, items };
@@ -3990,6 +4049,16 @@
 
   window.addEventListener('pagehide', flushServings);
   document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden') flushServings(); });
+
+  // Servings are kept by recipe name, so they have to follow a recipe that was renamed.
+  function moveServings(from, to){
+    const n = servingsMap[from];
+    if(n === undefined) return;
+    delete servingsMap[from];
+    servingsMap[to] = n;
+    stateRef().set({ servings: { [from]: firebase.firestore.FieldValue.delete(), [to]: n } }, { merge: true })
+      .catch(e => console.error('Could not move the servings', e));
+  }
 
   function getServings(title){
     const n = Number(servingsMap[title]);
@@ -4155,6 +4224,7 @@
       <section class="try-page ${current==='try'?'active':''}">
         <button class="back-to-list" onclick="showToc()">→ חזרה לרשימת המתכונים</button>
         <h2 class="cover-title">מתכונים לנסות</h2>
+        ${loadProblemHtml()}
         <p class="cover-hint">מתכונים שעוד לא ניסיתם. אחרי שניסיתם, אם אהבתם, אפשר לסמן וזה יעבור לספר המתכונים.</p>
         ${list}
       </section>
@@ -4207,6 +4277,7 @@
       if(again){ again.focus(); try{ again.setSelectionRange(caret, caret); }catch(e){} }
     }
     updateTryCount();
+    syncHistory();
   }
 
   function renderPageNav(){
@@ -4233,6 +4304,7 @@
 
   function showRecipe(i){
     if(i < 0 || i >= recipes.length) return;
+    if(!canLeaveForm()) return;
     current = i;
     renderToc();
     renderPage();
@@ -4241,6 +4313,7 @@
   }
 
   function showToc(){
+    if(!canLeaveForm()) return;
     current = 'toc';
     renderToc();
     renderPage();
@@ -4249,6 +4322,7 @@
   }
 
   function showShoppingList(){
+    if(!canLeaveForm()) return;
     current = 'shopping';
     renderToc();
     renderPage();
@@ -4257,6 +4331,7 @@
   }
 
   function showTryList(){
+    if(!canLeaveForm()) return;
     current = 'try';
     currentTry = null;
     renderToc();
@@ -4267,6 +4342,7 @@
 
   function showTryRecipe(key){
     if(!findTry(key)) return;
+    if(!canLeaveForm()) return;
     current = 'tryRecipe';
     currentTry = key;
     renderToc();
@@ -4294,7 +4370,10 @@
     // keep the shopping-list selection pointing at the same recipes after the book is rebuilt
     const selectedTitles = [...selected].map(i => recipes[i] && recipes[i].title).filter(Boolean);
     promoted.add(r.title);
-    savePromoted();
+    addMark('promoted', r.title).catch(err => {
+      console.error('Could not save the mark', err);
+      window.alert(failText('ההעברה לספר', err));
+    });
     rebuildRecipes();
     selected = new Set(selectedTitles.map(t => recipes.findIndex(x => x.title === t)).filter(i => i >= 0));
     saveSelected();
@@ -4314,13 +4393,12 @@
       }).catch(err => { console.error(err); window.alert(failText('המחיקה', err)); });
       return;
     }
-    const prev = new Set(dropped);
     dropped.add(r.title);
     if(!fbDb || !familyId){ showTryList(); return; }
-    withTimeout(stateRef().set({ dropped: [...dropped] }, { merge: true }), NET_TIMEOUT_MS)
+    addMark('dropped', r.title)
       .then(() => showTryList())
       .catch(err => {
-        dropped = prev;
+        dropped.delete(r.title);
         showTryList();
         window.alert(failText('המחיקה', err));
       });
@@ -4328,6 +4406,7 @@
 
   function handleShoppingFabClick(){
     if(!selectMode){
+      if(!canLeaveForm()) return;
       selectMode = true;
       current = 'toc';
       renderToc();
@@ -4342,6 +4421,8 @@
   function finishSelecting(){
     selected.clear();
     saveSelected();
+    pruneOwned();
+    saveOwned();
     selectMode = false;
     renderToc();
     renderPage();
@@ -4508,6 +4589,8 @@
     currentTry = null;
     editingId = null;
     appReady = false;
+    loadProblem = false;
+    formSnapshot = null;
     clearTimeout(loadWatch);
     ['pageContent', 'editHost', 'tocList', 'pageNav'].forEach(id => {
       const el = document.getElementById(id);
@@ -4544,7 +4627,7 @@
       const u = new URL(window.location.href);
       if(!u.searchParams.has('add')) return false;
       u.searchParams.delete('add');
-      window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+      window.history.replaceState(window.history.state, '', u.pathname + u.search + u.hash);
       return true;
     }catch(e){ return false; }
   }
@@ -4612,7 +4695,7 @@
     try{
       const u = new URL(window.location.href);
       u.searchParams.delete('join');
-      window.history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
+      window.history.replaceState(window.history.state, '', u.pathname + (u.search || '') + u.hash);
     }catch(e){}
   }
 
@@ -4674,6 +4757,7 @@
       ownedItems = loadOwned();
       rebuildRecipes();
       selected = loadSelected();
+      pruneOwned();
       enterApp();
     };
     let firstRec = true, firstState = true, firstFam = true;
@@ -4691,11 +4775,11 @@
     }, err => console.error('family listener', err)));
 
     unsubs.push(recipesCollection().onSnapshot(snap => {
-      customRecipes = snap.docs.map(d => Object.assign({}, d.data(), { id: d.id, custom: true }));
+      customRecipes = snap.docs.filter(d => /^[\w-]+$/.test(d.id)).map(d => Object.assign({}, d.data(), { id: d.id, custom: true }));
       if(firstRec){ firstRec = false; loaded(); } else refreshBook();
     }, err => {
       console.error('Could not load the recipes', err);
-      customRecipes = [];
+      loadProblem = true;   // keep showing whatever was loaded before
       if(firstRec){ firstRec = false; loaded(); } else refreshBook();
     }));
 
@@ -4704,7 +4788,8 @@
       if(firstState){ firstState = false; loaded(); }
     }, err => {
       console.error('Could not load the shared state', err);
-      if(firstState){ firstState = false; loaded(); }
+      loadProblem = true;
+      if(firstState){ firstState = false; loaded(); } else refreshBook();
     }));
 
     clearTimeout(loadWatch);
@@ -4888,6 +4973,7 @@
 
   function menuLogout(){
     toggleMenu(false);
+    if(!canLeaveForm()) return;
     if(fbAuth) fbAuth.signOut();
   }
 
@@ -4936,6 +5022,7 @@
   }
 
   function showSettings(){
+    if(!canLeaveForm()) return;
     current = 'settings';
     document.getElementById('editHost').innerHTML = renderSettings();
     renderToc();
@@ -4954,14 +5041,14 @@
     const name = document.getElementById('sName').value.trim().slice(0, 60);
     if(!name){ msg.textContent = 'צריך לתת שם לספר.'; return; }
     msg.textContent = '';
-    famRef(familyId).update({ name }).then(() => {
+    withTimeout(famRef(familyId).update({ name }), NET_TIMEOUT_MS).then(() => {
       bookLabel = name;
       if(family) family.name = name;
       applyBrand();
       msg.textContent = 'נשמר ✓';
     }).catch(err => {
       console.error(err);
-      msg.textContent = 'השמירה נכשלה (' + (err.code || err.message) + ').';
+      msg.textContent = failText('השמירה', err);
     });
   }
 
@@ -5093,7 +5180,7 @@
     // new recipes go to the try list, except the very first one of an empty book
     const toTry = rec ? !!rec.toTry : recipes.length > 0;
     const n = r.nutrition || {};
-    const nv = k => (n[k] !== undefined && n[k] !== null) ? n[k] : '';
+    const nv = k => (n[k] !== undefined && n[k] !== null) ? attr(n[k]) : '';
     return `
       <section class="edit-page">
         <button class="back-to-list" onclick="cancelEdit()">→ חזרה לרשימת המתכונים</button>
@@ -5122,7 +5209,7 @@
           <datalist id="catList">${categorySuggestions().map(c => `<option value="${attr(c)}"></option>`).join('')}</datalist>
           <div class="f-row">
             <label class="f-label">זמן הכנה כולל, בדקות (לא חובה)
-              <input type="number" id="fTimeMin" min="1" step="1" inputmode="numeric" value="${r.timeMin ? r.timeMin : ''}" placeholder="למשל: 45">
+              <input type="number" id="fTimeMin" min="1" step="1" inputmode="numeric" value="${attr(r.timeMin || '')}" placeholder="למשל: 45">
             </label>
             <label class="f-label">כמות / תוצר (לא חובה)
               <input type="text" id="fYield" value="${attr(r.yield || '')}" maxlength="80" placeholder="למשל: 4 מנות">
@@ -5158,12 +5245,30 @@
     `;
   }
 
+  let formSnapshot = null;   // the form as it was opened, to notice unsaved changes
+  let newRecipeId = null;    // id of the recipe being added, so a second try can't add it twice
+  function formState(){
+    return JSON.stringify(Array.from(document.querySelectorAll('#recipeForm input, #recipeForm select, #recipeForm textarea')).map(x => x.value));
+  }
+  function hasUnsavedForm(){
+    return current === 'edit' && formSnapshot !== null && !!document.getElementById('recipeForm') && formState() !== formSnapshot;
+  }
+  function canLeaveForm(){
+    if(hasUnsavedForm() && !window.confirm('יש שינויים שלא נשמרו. לצאת בלי לשמור?')) return false;
+    formSnapshot = null;
+    return true;
+  }
+  window.addEventListener('beforeunload', e => { if(hasUnsavedForm()) e.preventDefault(); });
+
   function showEditForm(id, pasteOpen){
     const rec = id ? customRecipes.find(r => r.id === id) : null;
     if(id && !rec) return;
+    if(!canLeaveForm()) return;
     editingId = id || null;
+    newRecipeId = null;
     current = 'edit';
     document.getElementById('editHost').innerHTML = renderEditForm(rec, pasteOpen);
+    formSnapshot = formState();
     renderToc();
     renderPage();
     renderPageNav();
@@ -5171,6 +5276,7 @@
   }
 
   function cancelEdit(){
+    if(!canLeaveForm()) return;
     const rec = editingId ? customRecipes.find(r => r.id === editingId) : null;
     editingId = null;
     if(rec && rec.toTry){ showTryRecipe('c' + rec.id); return; }
@@ -5213,7 +5319,7 @@
 
     if(!title){ errEl.textContent = 'צריך לתת שם למתכון.'; return false; }
     if(!ingredients.length){ errEl.textContent = 'צריך להוסיף לפחות מצרך אחד.'; return false; }
-    const taken = recipes.concat(customRecipes).some(r => r.title === title && r.id !== editingId)
+    const taken = recipes.concat(customRecipes).some(r => r.title === title && r.id !== (editingId || newRecipeId))
       || (hasBuiltIn && tryRecipes.some(r => r.title === title));
     if(taken){ errEl.textContent = 'כבר יש מתכון בשם הזה.'; return false; }
 
@@ -5229,22 +5335,31 @@
     const saveBtn = document.querySelector('#recipeForm .f-save');
     saveBtn.disabled = true;
     errEl.textContent = '';
-    const col = recipesCollection();
-    const op = editingId
-      ? col.doc(editingId).set(data).then(() => editingId)
-      : col.add(data).then(ref => ref.id);
-    op.then(id => {
+    const ref = (editingId || newRecipeId) ? recipesCollection().doc(editingId || newRecipeId) : recipesCollection().doc();
+    if(!editingId) newRecipeId = ref.id;
+    const id = ref.id;
+    const oldTitle = existing ? existing.title : title;
+    const wasSelected = [...selected].some(i => recipes[i] && recipes[i].id === id);
+    withTimeout(ref.set(data), NET_TIMEOUT_MS).then(() => {
+      if(oldTitle !== title) moveServings(oldTitle, title);
       const rec = Object.assign({}, data, { id, custom: true });
       const k = customRecipes.findIndex(x => x.id === id);
       if(k >= 0) customRecipes[k] = rec; else customRecipes.push(rec);
-      editingId = null;
       refreshBook();
+      if(wasSelected && !rec.toTry){
+        selected.add(recipes.findIndex(x => x.id === id));
+        saveSelected();
+        updateShoppingCount();
+      }
+      if(!saveBtn.isConnected) return;   // moved to another screen while it was saving
+      editingId = null;
+      formSnapshot = null;
       if(rec.toTry){ showTryRecipe('c' + id); return; }
       const idx = recipes.findIndex(x => x.id === id);
       if(idx >= 0) showRecipe(idx); else showToc();
     }).catch(err => {
       console.error(err);
-      errEl.textContent = 'השמירה נכשלה (' + (err.code || err.message) + '). בדקו שהכללים של Firestore הוגדרו.';
+      errEl.textContent = failText('השמירה', err);
       saveBtn.disabled = false;
     });
     return false;
@@ -5264,14 +5379,14 @@
     const rec = customRecipes.find(r => r.id === id);
     if(!rec) return;
     if(!window.confirm('למחוק את "' + rec.title + '"? אי אפשר לשחזר.')) return;
-    recipesCollection().doc(id).delete().then(() => {
+    withTimeout(recipesCollection().doc(id).delete(), NET_TIMEOUT_MS).then(() => {
       customRecipes = customRecipes.filter(r => r.id !== id);
       current = 'toc';
       refreshBook();
       showToc();
     }).catch(err => {
       console.error(err);
-      window.alert('המחיקה נכשלה (' + (err.code || err.message) + ').');
+      window.alert(failText('המחיקה', err));
     });
   }
 
