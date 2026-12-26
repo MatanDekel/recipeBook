@@ -3368,7 +3368,7 @@
   function rebuildRecipes(){
     // owners: built-in recipes (+ try-recipes marked "liked"); everyone: their own added recipes
     const builtIn = hasBuiltIn ? baseRecipes.concat(tryRecipes.filter(r => promoted.has(r.title))) : [];
-    const custom = customRecipes.slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    const custom = customRecipes.filter(r => !r.toTry).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
     const combined = builtIn.concat(custom);
     const order = CATEGORY_ORDER.slice();
     combined.forEach(r => { if(!order.includes(r.category)) order.push(r.category); });
@@ -3383,9 +3383,18 @@
     return !promoted.has(r.title) && !dropped.has(r.title);
   }
 
+  // The try list = try-recipes written into this file + recipes added through the site with toTry.
+  // key: 'b' + position for the first kind, 'c' + Firestore id for the second.
   function pendingTry(){
-    if(!hasBuiltIn) return [];
-    return tryRecipes.map((r, idx) => ({ r, idx })).filter(x => isTryVisible(x.r));
+    const builtIn = hasBuiltIn ? tryRecipes.map((r, i) => ({ r, key: 'b' + i })).filter(x => isTryVisible(x.r)) : [];
+    const custom = customRecipes.filter(r => r.toTry)
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+      .map(r => ({ r, key: 'c' + r.id }));
+    return builtIn.concat(custom);
+  }
+  function findTry(key){
+    const x = pendingTry().find(e => e.key === key);
+    return x ? x.r : null;
   }
 
   let current = 'toc';
@@ -4130,9 +4139,9 @@
     const pending = pendingTry();
     const list = pending.length ? `
       <ul class="toc-entries">
-        ${pending.map(({ r, idx }) => `
+        ${pending.map(({ r, key }) => `
           <li class="toc-entry-row">
-            <a class="toc-entry" href="#try-${idx}" onclick="showTryRecipe(${idx}); return false;">
+            <a class="toc-entry" href="#try-${attr(key)}" onclick="showTryRecipe('${attr(key)}'); return false;">
               <span class="e-title">${escapeHtml(r.title)}</span>
               <span class="e-leader"></span>
               <span class="try-cat">${escapeHtml(r.category)}</span>
@@ -4174,16 +4183,17 @@
       badge: `<div class="chapter-num">${pad(i)}</div>`,
       footer: r.custom ? customActionsHtml(r) : ''
     })).join('');
-    const tryHtml = (hasBuiltIn ? tryRecipes : []).map((r, idx) => !isTryVisible(r) ? '' : renderRecipeArticle(r, {
+    const tryHtml = pendingTry().map(({ r, key }) => renderRecipeArticle(r, {
       cls: 'recipe try-recipe',
-      id: `try-${idx}`,
-      active: current === 'tryRecipe' && currentTry === idx,
+      id: `try-${attr(key)}`,
+      active: current === 'tryRecipe' && currentTry === key,
       back: '<button class="back-to-list" onclick="showTryList()">→ חזרה למתכונים לנסות</button>',
       badge: '<div class="try-badge">לנסות</div>',
       footer: `
         <div class="try-actions">
-          <button class="try-like-btn" onclick="promoteTry(${idx})">✓ הצליח - להעביר לספר המתכונים</button>
-          <button class="try-drop-btn" onclick="dropTry(${idx})">✕ לא הצליח - למחוק</button>
+          <button class="try-like-btn" onclick="promoteTry('${attr(key)}')">✓ הצליח - להעביר לספר המתכונים</button>
+          <button class="try-drop-btn" onclick="dropTry('${attr(key)}')">✕ לא הצליח - למחוק</button>
+          ${r.custom ? `<button type="button" class="custom-edit" onclick="editCustom('${attr(r.id)}')">✏️ עריכה</button>` : ''}
         </div>`
     })).join('');
     const fq = document.activeElement && document.activeElement.id === 'filterQ' ? document.activeElement : null;
@@ -4253,10 +4263,10 @@
     scrollContentToTop();
   }
 
-  function showTryRecipe(idx){
-    if(!tryRecipes[idx]) return;
+  function showTryRecipe(key){
+    if(!findTry(key)) return;
     current = 'tryRecipe';
-    currentTry = idx;
+    currentTry = key;
     renderToc();
     renderPage();
     renderPageNav();
@@ -4264,9 +4274,21 @@
   }
 
   // "Tried it and liked it" - moves the recipe into the book (by its category).
-  function promoteTry(idx){
-    const r = tryRecipes[idx];
+  function promoteTry(key){
+    const r = findTry(key);
     if(!r) return;
+    if(r.custom){
+      const data = Object.assign({}, r);
+      delete data.id; delete data.custom; delete data.toTry;
+      withTimeout(recipesCollection().doc(r.id).set(data), NET_TIMEOUT_MS).then(() => {
+        const k = customRecipes.findIndex(x => x.id === r.id);
+        if(k >= 0) customRecipes[k] = Object.assign({}, data, { id: r.id, custom: true });
+        refreshBook();
+        const i = recipes.findIndex(x => x.id === r.id);
+        if(i >= 0) showRecipe(i);
+      }).catch(err => { console.error(err); window.alert(failText('ההעברה לספר', err)); });
+      return;
+    }
     // keep the shopping-list selection pointing at the same recipes after the book is rebuilt
     const selectedTitles = [...selected].map(i => recipes[i] && recipes[i].title).filter(Boolean);
     promoted.add(r.title);
@@ -4279,10 +4301,17 @@
   }
 
   // "Didn't work out" - removes the recipe from the try list (saved for the whole family).
-  function dropTry(idx){
-    const r = tryRecipes[idx];
+  function dropTry(key){
+    const r = findTry(key);
     if(!r) return;
-    if(!window.confirm('למחוק את "' + r.title + '" מרשימת המתכונים לנסות?')) return;
+    if(!window.confirm('למחוק את "' + r.title + '" מרשימת המתכונים לנסות?' + (r.custom ? ' אי אפשר לשחזר.' : ''))) return;
+    if(r.custom){
+      withTimeout(recipesCollection().doc(r.id).delete(), NET_TIMEOUT_MS).then(() => {
+        customRecipes = customRecipes.filter(x => x.id !== r.id);
+        showTryList();
+      }).catch(err => { console.error(err); window.alert(failText('המחיקה', err)); });
+      return;
+    }
     const prev = new Set(dropped);
     dropped.add(r.title);
     if(!fbDb || !familyId){ showTryList(); return; }
@@ -4499,7 +4528,6 @@
     clearTimeout(loadWatch);
     hideAuthScreen();
     applyBrand();
-    document.getElementById('menuTryItem').style.display = hasBuiltIn ? '' : 'none';
     document.getElementById('menuUser').textContent = currentUser ? (currentUser.email || '') : '';
     renderToc();
     renderPage();
@@ -4529,7 +4557,7 @@
       const ni = curTitle === null ? -1 : recipes.findIndex(x => x.title === curTitle);
       current = ni >= 0 ? ni : 'toc';
     }
-    if(current === 'tryRecipe' && (!tryRecipes[currentTry] || !isTryVisible(tryRecipes[currentTry]))) current = 'try';
+    if(current === 'tryRecipe' && !findTry(currentTry)) current = 'try';
     if(!appReady) return;
     renderToc();
     renderPage();
@@ -5060,6 +5088,8 @@
   function renderEditForm(rec, pasteOpen){
     const r = rec || {};
     const ings = (r.ingredients && r.ingredients.length) ? r.ingredients : [{}, {}, {}];
+    // new recipes go to the try list, except the very first one of an empty book
+    const toTry = rec ? !!rec.toTry : recipes.length > 0;
     const n = r.nutrition || {};
     const nv = k => (n[k] !== undefined && n[k] !== null) ? n[k] : '';
     return `
@@ -5069,6 +5099,12 @@
         <form class="recipe-form" id="recipeForm" onsubmit="return submitRecipeForm(event)" novalidate>${rec ? '' : pasteBoxHtml(pasteOpen)}
           <label class="f-label">שם המתכון
             <input type="text" id="fTitle" value="${attr(r.title || '')}" maxlength="120">
+          </label>
+          <label class="f-label">לאן להוסיף?
+            <select id="fDest">
+              <option value="try"${toTry ? ' selected' : ''}>מתכונים לנסות</option>
+              <option value="book"${toTry ? '' : ' selected'}>ספר המתכונים</option>
+            </select>
           </label>
           <div class="f-row">
             <label class="f-label">קטגוריה
@@ -5135,6 +5171,7 @@
   function cancelEdit(){
     const rec = editingId ? customRecipes.find(r => r.id === editingId) : null;
     editingId = null;
+    if(rec && rec.toTry){ showTryRecipe('c' + rec.id); return; }
     const idx = rec ? recipes.findIndex(r => r.id === rec.id) : -1;
     if(idx >= 0) showRecipe(idx); else showToc();
   }
@@ -5174,7 +5211,7 @@
 
     if(!title){ errEl.textContent = 'צריך לתת שם למתכון.'; return false; }
     if(!ingredients.length){ errEl.textContent = 'צריך להוסיף לפחות מצרך אחד.'; return false; }
-    const taken = recipes.some(r => r.title === title && r.id !== editingId)
+    const taken = recipes.concat(customRecipes).some(r => r.title === title && r.id !== editingId)
       || (hasBuiltIn && tryRecipes.some(r => r.title === title));
     if(taken){ errEl.textContent = 'כבר יש מתכון בשם הזה.'; return false; }
 
@@ -5185,6 +5222,7 @@
     else if(existing && existing.time) data.time = existing.time;   // keep an older free-text time
     if(LEVELS.includes(level)) data.difficulty = level;
     if(nutrition) data.nutrition = nutrition;
+    if(get('fDest') === 'try') data.toTry = true;
 
     const saveBtn = document.querySelector('#recipeForm .f-save');
     saveBtn.disabled = true;
@@ -5199,6 +5237,7 @@
       if(k >= 0) customRecipes[k] = rec; else customRecipes.push(rec);
       editingId = null;
       refreshBook();
+      if(rec.toTry){ showTryRecipe('c' + id); return; }
       const idx = recipes.findIndex(x => x.id === id);
       if(idx >= 0) showRecipe(idx); else showToc();
     }).catch(err => {
