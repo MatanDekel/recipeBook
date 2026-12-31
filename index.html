@@ -542,10 +542,11 @@
 
   @media (max-width: 760px){
     body{ flex-direction:column; height:auto; }
-    .toc{ width:100%; min-width:0; height:auto; position:relative; padding:20px 24px; }
+    .toc{ width:100%; min-width:0; height:auto; position:relative; padding:14px 24px; }
+    .toc-brand{ margin:0; }
     .toc-list{ display:none; }
     main{ height:auto; }
-    .scroll-area{ overflow-y:visible; padding:32px 20px 24px; }
+    .scroll-area{ overflow-y:visible; padding:20px 20px 24px; }
     .page-nav{ padding:16px 20px; }
     .cols{ grid-template-columns:1fr; gap:28px; }
     .recipe h2{ font-size:1.9rem; }
@@ -3326,6 +3327,37 @@
         "הערכים התזונתיים הם הערכה שלי, כולל השמן שנספג בטיגון."
       ],
       nutrition: { kcal: 2100, protein: 38, fat: 84, carbs: 300 }
+    },
+    {
+      title: "פסטה ברוטב שום קטיפתי",
+      category: "מנות עיקריות",
+      timeMin: 30,
+      difficulty: "קל",
+      yield: "2 מנות",
+      ingredients: [
+        { amt: "200 גרם", name: "פסטה" },
+        { amt: "כ-80 גרם (כ-20 שיניים)", name: "שום" },
+        { amt: "חצי כוס (100 מ\"ל)", name: "שמן זית" },
+        { amt: "חצי כוס (100 מ\"ל)", name: "מי הבישול של הפסטה" },
+        { amt: "לפי הטעם", name: "פטרוזליה קצוצה" },
+        { amt: "לפי הטעם", name: "צ'ילי גרוס" },
+        { amt: "מעט", name: "מלח" }
+      ],
+      steps: [
+        "מבשלים את שיני השום במים מומלחים כ-15 דקות.",
+        "מעבירים את השום לקערה, מוסיפים את שמן הזית ואת מי הבישול של הפסטה, מעט מלח, וטוחנים הכול יחד עד לקבלת מרקם קטיפתי.",
+        "מוסיפים את הפטרוזליה והצ'ילי ומערבבים.",
+        "מבשלים את הפסטה לפי הוראות היצרן.",
+        "מעבירים את הפסטה לקערת הרוטב ומערבבים עד איחוד."
+      ],
+      notes: [
+        "מקור: ani.beshuk (פוסט באינסטגרם, מתכון בגרסה קלה יותר של מתכון ויראלי). צילום המסך נקטע בסופו, ולכן ההערות האחרונות חסרות.",
+        "אפשר לערבב את הפסטה עם הרוטב בקערה, או במחבת עם חימום על אש נמוכה, אבל זה ממש לא חובה.",
+        "לשקית שלמה של פסטה: 30 שיני שום, חצי כוס שמן זית ועוד כמות של מי בישול שנקטעה בצילום, כך שכדאי להתאים אותה לפי המרקם.",
+        "מי הבישול של הפסטה הם מה שהופך את הרוטב לקטיפתי, ולכן כדאי לשמור כוס מהם לפני הסינון.",
+        "הערכים התזונתיים הם הערכה שלי."
+      ],
+      nutrition: { kcal: 1650, protein: 30, fat: 92, carbs: 175 }
     }
   ];
 
@@ -3841,7 +3873,6 @@
           <p>הספר שלך עוד ריק.</p>
           <button type="button" class="f-save" onclick="showEditForm(null)">+ הוספת המתכון הראשון</button>
         </div>` : `
-        <button type="button" class="f-save cover-add" onclick="showEditForm(null)">+ הוספת מתכון</button>
         ${filterBarHtml()}`}
         ${selectMode ? '<p class="cover-hint">סמנו וי ליד מתכונים שמכינים כדי להוסיף אותם לרשימת הקניות</p>' : ''}
         <div id="coverList">${renderCoverList()}</div>
